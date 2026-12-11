@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Speak Up! — English Speaking Game</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #f0f4f8; margin: 0; padding: 20px; }
+  .container { max-width: 650px; margin: 0 auto; background: white; border-radius: 16px; padding: 28px; }
+  h1 { color: #1a73e8; text-align: center; }
+  input, select { width: 100%; padding: 10px; margin: 6px 0 14px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; }
+  button { background: #1a73e8; color: white; border: none; padding: 12px; border-radius: 8px; font-size: 16px; cursor: pointer; width: 100%; margin-top: 10px; }
+  button:disabled { background: #999; cursor: not-allowed; }
+  .card { background: #f8f9fa; border-radius: 12px; padding: 20px; margin: 16px 0; text-align: center; font-size: 18px; }
+  .timer { font-size: 28px; color: #ea4335; text-align: center; font-weight: bold; }
+  .hidden { display: none; }
+  .record-btn { background: #ea4335; }
+  .stop-btn { background: #333; }
+  .send-btn { background: #34a853; }
+  audio { width: 100%; margin-top: 10px; }
+  .feedback { margin-top: 10px; font-weight: bold; }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <!-- Регистрация -->
+  <div id="registerScreen">
+    <h1>🎙️ Speak Up!</h1>
+    <p style="text-align:center;color:#666;">English Speaking Game · Grade 7</p>
+    <label>Фамилия</label>
+    <input type="text" id="lastName" placeholder="Ivanov">
+    <label>Имя</label>
+    <input type="text" id="firstName" placeholder="Ivan">
+    <label>Класс</label>
+    <select id="className">
+      <option value="">— Выберите —</option>
+      <option value="7A">7A</option>
+      <option value="7B">7B</option>
+      <option value="7C">7C</option>
+    </select>
+    <button onclick="startGame()">Начать игру ▶</button>
+  </div>
+
+  <!-- Игра -->
+  <div id="gameScreen" class="hidden">
+    <div style="display:flex;justify-content:space-between;margin-bottom:16px;">
+      <span>Карточка: <b id="cardNum">1</b>/<b id="cardTotal">3</b></span>
+      <span>⏱ <b id="timerDisplay">15</b></span>
+    </div>
+    <div class="card" id="questionText"></div>
+    <div id="hintBox" class="hidden" style="color:#f9ab00;margin-bottom:10px;"></div>
+
+    <div id="recordControls">
+      <button id="startRecBtn" class="record-btn" onclick="startRecording()">⏺ Начать запись</button>
+      <button id="stopRecBtn" class="stop-btn hidden" onclick="stopRecording()">⏹ Остановить</button>
+      <button id="hintBtn" style="background:#f9ab00;" onclick="showHint()">💡 Подсказка</button>
+    </div>
+
+    <div id="playbackBox" class="hidden">
+      <audio id="audioPlayback" controls></audio>
+      <button id="rerecordBtn" class="record-btn" onclick="resetRecording()">🔄 Перезаписать</button>
+      <button id="sendBtn" class="send-btn" onclick="sendRecording()">📤 Отправить ответ</button>
+    </div>
+
+    <div id="feedback" class="feedback"></div>
+    <button id="nextCardBtn" class="hidden" onclick="nextCard()">Следующая карточка ▶</button>
+  </div>
+
+  <!-- Финал -->
+  <div id="resultScreen" class="hidden" style="text-align:center;">
+    <h2>✅ Готово!</h2>
+    <p>Все ответы отправлены учителю.</p>
+  </div>
+
+</div>
+
+<script>
+// ====== ВАШ URL APPS SCRIPT (уже вставлен) ======
+const GAS_URL = "https://script.google.com/macros/s/AKfycbw_TF7NBrwkbLDNr4TjcoBdgVOuS3lxFiIbB9gFKPGlpsZup068Hbeoy4i7T2IW0oe0vQ/exec";
+
+// ====== КАРТОЧКИ ======
+const cards = [
+  { q: "Tell about your last weekend. What did you do?", hint: "went, played, watched, visited, was" },
+  { q: "Describe your favourite film. Why do you like it?", hint: "interesting, exciting, actors, plot, because" },
+  { q: "What did you do yesterday after school?", hint: "first, then, after that, finally, Past Simple" }
+];
+
+let currentCard = 0;
+let playerInfo = {};
+let mediaRecorder = null;
+let audioChunks = [];
+let recordedBlob = null;
+let prepTimer = null;
+let prepSeconds = 15;
+let recording = false;
+let hintUsed = false;
+
+function startGame() {
+  const ln = document.getElementById('lastName').value.trim();
+  const fn = document.getElementById('firstName').value.trim();
+  const cls = document.getElementById('className').value;
+  if (!ln || !fn || !cls) { alert('Заполните все поля.'); return; }
+  playerInfo = { lastName: ln, firstName: fn, className: cls };
+  document.getElementById('registerScreen').classList.add('hidden');
+  document.getElementById('gameScreen').classList.remove('hidden');
+  document.getElementById('cardTotal').textContent = cards.length;
+  loadCard();
+}
+
+function loadCard() {
+  resetRecording();
+  hintUsed = false;
+  document.getElementById('cardNum').textContent = currentCard + 1;
+  const c = cards[currentCard];
+  document.getElementById('questionText').textContent = c.q;
+  document.getElementById('hintBox').classList.add('hidden');
+  document.getElementById('feedback').textContent = '';
+  document.getElementById('nextCardBtn').classList.add('hidden');
+
+  // Таймер подготовки
+  prepSeconds = 15;
+  document.getElementById('timerDisplay').textContent = prepSeconds;
+  clearInterval(prepTimer);
+  prepTimer = setInterval(() => {
+    prepSeconds--;
+    document.getElementById('timerDisplay').textContent = prepSeconds;
+    if (prepSeconds <= 0) {
+      clearInterval(prepTimer);
+      document.getElementById('startRecBtn').disabled = false;
+      document.getElementById('feedback').textContent = 'Можно записывать!';
+      document.getElementById('feedback').style.color = '#34a853';
+    }
+  }, 1000);
+
+  document.getElementById('startRecBtn').disabled = true;
+  document.getElementById('startRecBtn').classList.remove('hidden');
+  document.getElementById('stopRecBtn').classList.add('hidden');
+  document.getElementById('hintBtn').disabled = false;
+}
+
+function showHint() {
+  hintUsed = true;
+  const c = cards[currentCard];
+  document.getElementById('hintBox').textContent = '💡 ' + c.hint;
+  document.getElementById('hintBox').classList.remove('hidden');
+  document.getElementById('hintBtn').disabled = true;
+}
+
+// ====== ЗАПИСЬ АУДИО ======
+async function startRecording() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data.size > 0) audioChunks.push(e.data);
+    };
+
+    mediaRecorder.onstop = () => {
+      recordedBlob = new Blob(audioChunks, { type: 'audio/webm' });
+      const url = URL.createObjectURL(recordedBlob);
+      document.getElementById('audioPlayback').src = url;
+      document.getElementById('playbackBox').classList.remove('hidden');
+      stream.getTracks().forEach(t => t.stop());
+    };
+
+    mediaRecorder.start();
+    recording = true;
+    document.getElementById('startRecBtn').classList.add('hidden');
+    document.getElementById('stopRecBtn').classList.remove('hidden');
+    document.getElementById('feedback').textContent = '🔴 Идёт запись...';
+    document.getElementById('feedback').style.color = '#ea4335';
+
+  } catch (err) {
+    alert('Не удалось получить доступ к микрофону: ' + err.message);
+  }
+}
+
+function stopRecording() {
+  if (mediaRecorder && recording) {
+    mediaRecorder.stop();
+    recording = false;
+    document.getElementById('stopRecBtn').classList.add('hidden');
+    document.getElementById('feedback').textContent = 'Прослушайте запись или перезапишите.';
+    document.getElementById('feedback').style.color = '#666';
+  }
+}
+
+function resetRecording() {
+  if (mediaRecorder && recording) {
+    mediaRecorder.stop();
+    recording = false;
+  }
+  recordedBlob = null;
+  audioChunks = [];
+  document.getElementById('audioPlayback').src = '';
+  document.getElementById('playbackBox').classList.add('hidden');
+  document.getElementById('startRecBtn').classList.remove('hidden');
+  document.getElementById('stopRecBtn').classList.add('hidden');
+  document.getElementById('startRecBtn').disabled = false;
+}
+
+// ====== ОТПРАВКА В GOOGLE ДИСК ======
+async function sendRecording() {
+  if (!recordedBlob) return;
+
+  document.getElementById('sendBtn').disabled = true;
+  document.getElementById('feedback').textContent = 'Отправка...';
+
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const base64 = reader.result.split(',')[1];
+    const fileName = `${playerInfo.lastName}_${playerInfo.firstName}_${playerInfo.className}_card${currentCard + 1}_${Date.now()}.webm`;
+
+    try {
+      await fetch(GAS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: JSON.stringify({
+          fileData: base64,
+          mimeType: 'audio/webm',
+          fileName: fileName
+        })
+      });
+
+      document.getElementById('feedback').textContent = '✅ Ответ отправлен!';
+      document.getElementById('feedback').style.color = '#34a853';
+      document.getElementById('sendBtn').classList.add('hidden');
+      document.getElementById('rerecordBtn').classList.add('hidden');
+      document.getElementById('nextCardBtn').classList.remove('hidden');
+
+    } catch (err) {
+      document.getElementById('feedback').textContent = 'Ошибка отправки: ' + err.message;
+      document.getElementById('feedback').style.color = '#ea4335';
+      document.getElementById('sendBtn').disabled = false;
+    }
+  };
+  reader.readAsDataURL(recordedBlob);
+}
+
+function nextCard() {
+  currentCard++;
+  if (currentCard < cards.length) {
+    loadCard();
+  } else {
+    document.getElementById('gameScreen').classList.add('hidden');
+    document.getElementById('resultScreen').classList.remove('hidden');
+  }
+}
+</script>
+</body>
+</html>
